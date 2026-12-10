@@ -1,4 +1,6 @@
 .gradle/
+.sdk-build/
+.build/tts-host/
 **/build/
 local.properties
 models/

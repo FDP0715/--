@@ -17,7 +17,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 final class ModelPack {
-    private static final long MAX_BYTES = 4L * 1024 * 1024 * 1024;
+    private static final long GIB = 1024L * 1024 * 1024;
     private static final int MAX_INDEX_BYTES = 256 * 1024;
     private final File root;
     private final File stage;
@@ -65,7 +65,9 @@ final class ModelPack {
                 index.write(buffer, 0, n);
             }
             JSONObject manifest = new JSONObject(new String(index.toByteArray(), StandardCharsets.UTF_8));
-            if (manifest.getInt("version") != 1) throw new IOException("不支持此模型包版本");
+            int version = manifest.getInt("version");
+            if (version != 1 && version != 2) throw new IOException("不支持此模型包版本");
+            long maxBytes = version == 1 ? 4 * GIB : 8 * GIB;
             JSONArray files = manifest.getJSONArray("files");
             if (files.length() == 0 || files.length() > 1024) throw new IOException("模型文件数量无效");
             Map<String, Entry> remaining = new LinkedHashMap<>();
@@ -75,7 +77,7 @@ final class ModelPack {
                 String path = file.getString("path");
                 long size = file.getLong("size");
                 String digest = file.getString("sha256");
-                if (!validPath(path) || size < 0 || size > MAX_BYTES - total
+                if (!validPath(path, version) || size < 0 || size > maxBytes - total
                     || !digest.matches("[a-f0-9]{64}") || remaining.containsKey(path)) {
                     throw new IOException("模型清单条目无效：" + path);
                 }
@@ -123,9 +125,15 @@ final class ModelPack {
         }
     }
 
-    private static boolean validPath(String path) {
+    private static boolean validPath(String path, int version) {
         if (path.length() > 220 || !(path.startsWith("speech/") || path.startsWith("translation/"))) return false;
-        for (String part : path.split("/", -1)) {
+        String[] parts = path.split("/", -1);
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i];
+            // This fixed eSpeak data directory name is not an arbitrary special path segment.
+            if (version == 2 && i == 4 && part.equals("!v")
+                    && path.startsWith("speech/tts/espeak-ng-data/voices/!v/")) continue;
+            if (version == 2 && i == 5 && path.equals("speech/tts/espeak-ng-data/voices/!v/Mr serious")) continue;
             if (!part.matches("[A-Za-z0-9_][A-Za-z0-9_.-]*")) return false;
         }
         return true;
