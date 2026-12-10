@@ -1,0 +1,11 @@
+.gradle/
+**/build/
+local.properties
+models/
+downloads/
+dist/
+app/libs/*.aar
+app/libs/*.jar
+app/src/main/jniLibs/**/*.so
+__pycache__/
+.DS_Store

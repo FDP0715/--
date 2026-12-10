@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+    #mm { width: 100vw; height: 100vh; display: block; background: transparent; }
+    /* 节点文本：自动换行 + 中文字体；颜色随主题切换 */
+    .markmap-foreign {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+        "Noto Sans CJK SC", "Source Han Sans SC", "Hiragino Sans GB", sans-serif;
+      font-size: 15px;
+      line-height: 1.4;
+      overflow: visible;
+    }
+    foreignObject { overflow: visible; }
+    .markmap-foreign, .markmap-foreign * { color: var(--mm-fg, #1f2329); }
+    body.dark { --mm-fg: #e6e8eb; }
+  </style>
+  <script src="d3.min.js"></script>
+  <script src="markmap-view.js"></script>
+</head>
+<body>
+  <svg id="mm"></svg>
+  <script>
+    var mm = null;
+
+    function post(obj) {
+      try {
+        if (window.MarkmapBridge && window.MarkmapBridge.postMessage) {
+          window.MarkmapBridge.postMessage(JSON.stringify(obj));
+        }
+      } catch (e) {}
+    }
+
+    function baseOptions() {
+      return {
+        maxWidth: 280,          // 关键：限制节点宽度 => 长中文标题自动换行
+        initialExpandLevel: -1, // 默认全部展开
+        duration: 300,
+        spacingVertical: 10,
+        spacingHorizontal: 90,
+        paddingX: 12,
+        fitRatio: 0.92,
+        nodeMinHeight: 16,
+      };
+    }
+
+    // Dart 调用入口：treeJson = {content, children:[...]}；dark = true/false
+    window.renderMarkmap = function (treeJson, dark) {
+      try {
+        document.body.classList.toggle('dark', !!dark);
+        var data = (typeof treeJson === 'string') ? JSON.parse(treeJson) : treeJson;
+        var Markmap = window.markmap && window.markmap.Markmap;
+        if (!Markmap) { post({ type: 'error', message: 'markmap-view not loaded' }); return; }
+        var svg = document.getElementById('mm');
+        if (!mm) {
+          mm = Markmap.create(svg, baseOptions(), data);
+        } else {
+          mm.setData(data);
+        }
+        setTimeout(function () { try { mm.fit(); } catch (e) {} post({ type: 'rendered' }); }, 60);
+      } catch (e) {
+        post({ type: 'error', message: String(e) });
+      }
+    };
+
+    window.mmFit = function () { try { mm && mm.fit(); } catch (e) {} };
+    window.mmRescale = function (f) { try { mm && mm.rescale(f); } catch (e) {} };
+
+    function mergeBounds(bounds, rect) {
+      if (!rect) return bounds;
+      var minX = rect.x;
+      var minY = rect.y;
+      var maxX = rect.x + rect.width;
+      var maxY = rect.y + rect.height;
+      if (!bounds) {
+        return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+      }
+      bounds.minX = Math.min(bounds.minX, minX);
+      bounds.minY = Math.min(bounds.minY, minY);
+      bounds.maxX = Math.max(bounds.maxX, maxX);
+      bounds.maxY = Math.max(bounds.maxY, maxY);
+      return bounds;
+    }
+
+    function rectToLocalBounds(svg, inverseMatrix, clientRect) {
+      if (!clientRect || clientRect.width <= 0 || clientRect.height <= 0 || !inverseMatrix) {
+        return null;
+      }
+      var corners = [
+        [clientRect.left, clientRect.top],
+        [clientRect.right, clientRect.top],
+        [clientRect.right, clientRect.bottom],
+        [clientRect.left, clientRect.bottom]
+      ];
+      var minX = Infinity;
+      var minY = Infinity;
+      var maxX = -Infinity;
+      var maxY = -Infinity;
+      for (var i = 0; i < corners.length; i++) {
+        var point = svg.createSVGPoint();
+        point.x = corners[i][0];
+        point.y = corners[i][1];
+        var local = point.matrixTransform(inverseMatrix);
+        minX = Math.min(minX, local.x);
+        minY = Math.min(minY, local.y);
+        maxX = Math.max(maxX, local.x);
+        maxY = Math.max(maxY, local.y);
+      }
+      if (!isFinite(minX) || !isFinite(minY) || !isFinite(maxX) || !isFinite(maxY)) {
+        return null;
+      }
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    }
+
+    function getExportBounds(svg, group) {
+      var fallback = {
+        x: 0,
+        y: 0,
+        width: svg.clientWidth || 1,
+        height: svg.clientHeight || 1
+      };
+      if (!group) return fallback;
+
+      var bounds = null;
+      try {
+        var box = group.getBBox();
+        bounds = mergeBounds(bounds, box);
+      } catch (e) {}
+
+      try {
+        var matrix = group.getScreenCTM();
+        var inverse = matrix && matrix.inverse ? matrix.inverse() : null;
+        var foreignObjects = svg.querySelectorAll('foreignObject');
+        for (var i = 0; i < foreignObjects.length; i++) {
+          var foreignObject = foreignObjects[i];
+          bounds = mergeBounds(
+            bounds,
+            rectToLocalBounds(svg, inverse, foreignObject.getBoundingClientRect())
+          );
+          var children = foreignObject.querySelectorAll('*');
+          for (var j = 0; j < children.length; j++) {
+            bounds = mergeBounds(
+              bounds,
+              rectToLocalBounds(svg, inverse, children[j].getBoundingClientRect())
+            );
+          }
+        }
+      } catch (e) {}
+
+      if (!bounds) return fallback;
+      return {
+        x: bounds.minX,
+        y: bounds.minY,
+        width: Math.max(1, bounds.maxX - bounds.minX),
+        height: Math.max(1, bounds.maxY - bounds.minY)
+      };
+    }
+
+    // 导出当前思维导图为独立 SVG 字符串（内联样式），回传 Dart
+    window.exportSVG = function () {
+      try {
+        var svg = document.getElementById('mm').cloneNode(true);
+        var css = '';
+        for (var i = 0; i < document.styleSheets.length; i++) {
+          try {
+            var rules = document.styleSheets[i].cssRules || [];
+            for (var j = 0; j < rules.length; j++) css += rules[j].cssText + '\n';
+          } catch (e) {}
+        }
+        var style = document.createElement('style');
+        style.textContent = css;
+        svg.insertBefore(style, svg.firstChild);
+        svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        var str = new XMLSerializer().serializeToString(svg);
+        post({ type: 'export', format: 'svg', data: str });
+      } catch (e) {
+        post({ type: 'error', message: String(e) });
+      }
+    };
+
+    // Render the whole markmap tree to a white-background PNG. The output is
+    // base64 PNG data without a data: prefix.
+    window.exportPNG = function (scale) {
+      try {
+        scale = scale && scale > 0 ? scale : 4;
+        var sourceSvg = document.getElementById('mm');
+        if (!sourceSvg) {
+          post({ type: 'error', message: 'no svg element' });
+          return;
+        }
+
+        var sourceGroup = sourceSvg.querySelector('g');
+        var box = getExportBounds(sourceSvg, sourceGroup);
+        var pad = 72;
+        var x = box.x - pad;
+        var y = box.y - pad;
+        var width = Math.max(1, box.width + pad * 2);
+        var height = Math.max(1, box.height + pad * 2);
+
+        var maxSide = 8192;
+        var maxArea = 32000000;
+        var cappedScale = Math.min(
+          scale,
+          maxSide / width,
+          maxSide / height,
+          Math.sqrt(maxArea / (width * height))
+        );
+        if (!(cappedScale > 0)) cappedScale = 1;
+
+        var clone = sourceSvg.cloneNode(true);
+        var cloneGroup = clone.querySelector('g');
+        if (cloneGroup) cloneGroup.removeAttribute('transform');
+
+        // 根因修复：markmap 把每个 foreignObject 的 width 钉成实时测得的内容宽度
+        // （scrollWidth，右侧零余量）。导出经 SVG→<img>→canvas 重绘时文字会重新排版，
+        // 只要比测量时宽一丁点，末尾整字就溢出这个固定视口；而 WebKit 在静态图渲染里
+        // 会忽略 foreignObject 上的 overflow:visible，直接把溢出裁掉（表现为每个节点丢末字）。
+        // 内层文字 div 的宽度上限是 --markmap-max-width（外层 div 固定宽），因此把每个
+        // foreignObject 视口放宽到不小于该上限再加余量，即可保证内容永不被横向裁切。
+        // foreignObject 视口透明、无背景/边框，放宽只扩大裁剪区，不影响外观与节点布局。
+        var maxContentWidth = parseFloat(
+          getComputedStyle(sourceSvg).getPropertyValue('--markmap-max-width')
+        );
+        if (!(maxContentWidth > 0)) maxContentWidth = 0;
+        var foWidthSlack = 24;
+        var cloneForeignObjects = clone.querySelectorAll('foreignObject');
+        for (var fi = 0; fi < cloneForeignObjects.length; fi++) {
+          var fo = cloneForeignObjects[fi];
+          var foWidth = parseFloat(fo.getAttribute('width'));
+          if (!(foWidth > 0)) foWidth = 0;
+          var floorWidth = maxContentWidth > 0 ? maxContentWidth : foWidth;
+          fo.setAttribute('width', Math.max(foWidth, floorWidth) + foWidthSlack);
+        }
+
+        clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        clone.setAttribute('width', width);
+        clone.setAttribute('height', height);
+        clone.setAttribute('viewBox', x + ' ' + y + ' ' + width + ' ' + height);
+        clone.style.width = width + 'px';
+        clone.style.height = height + 'px';
+        clone.style.background = '#ffffff';
+
+        var css = '';
+        var styles = document.querySelectorAll('style');
+        for (var i = 0; i < styles.length; i++) {
+          css += styles[i].textContent + '\n';
+        }
+        css += [
+          'foreignObject{overflow:visible!important;}',
+          '.markmap-foreign{overflow:visible!important;}',
+          '.markmap-foreign,.markmap-foreign *{color:#1f2329!important;}',
+          // 字体栈必须与实时测量时的 .markmap-foreign 完全一致：markmap 用实时字体测出
+          // 内容宽度并钉死 foreignObject width，导出若换成更宽的字体（如 Arial）会让整行变宽、
+          // 甚至多挤出一行被裁。这里保持同一 CJK 字体栈，保证排版与测量一致。
+          'foreignObject>div,foreignObject>*{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Source Han Sans SC","Hiragino Sans GB",sans-serif;}'
+        ].join('\n');
+
+        var style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+        style.textContent = css;
+        clone.insertBefore(style, clone.firstChild);
+
+        var background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        background.setAttribute('x', x);
+        background.setAttribute('y', y);
+        background.setAttribute('width', width);
+        background.setAttribute('height', height);
+        background.setAttribute('fill', '#ffffff');
+        clone.insertBefore(background, style.nextSibling);
+
+        var xml = new XMLSerializer().serializeToString(clone);
+        var url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+        var image = new Image();
+        image.onload = function () {
+          try {
+            var canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(width * cappedScale));
+            canvas.height = Math.max(1, Math.round(height * cappedScale));
+            var context = canvas.getContext('2d');
+            context.imageSmoothingEnabled = true;
+            context.scale(cappedScale, cappedScale);
+            context.drawImage(image, 0, 0);
+            var dataUrl = canvas.toDataURL('image/png');
+            var comma = dataUrl.indexOf(',');
+            post({
+              type: 'exportPng',
+              format: 'png',
+              data: comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl
+            });
+          } catch (e) {
+            post({ type: 'error', message: 'png canvas failed: ' + String(e) });
+          }
+        };
+        image.onerror = function () {
+          post({ type: 'error', message: 'png image load failed' });
+        };
+        image.src = url;
+      } catch (e) {
+        post({ type: 'error', message: 'exportPNG failed: ' + String(e) });
+      }
+    };
+
+    post({ type: 'ready' });
+  </script>
+</body>
+</html>
