@@ -65,7 +65,7 @@ PACKS = {
 
 
 def fetch(url):
-    return urlopen(Request(url, headers={"User-Agent": "OfflineBean-model-fetch/1.0"}), timeout=45)
+    return urlopen(Request(url, headers={"User-Agent": "LingLink-Offline-model-fetch/1.0"}), timeout=45)
 
 
 def fetch_file(repo, dest, entry):

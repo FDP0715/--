@@ -22,7 +22,7 @@ CHUNK = 4 * 1024 * 1024
 
 
 def fetch(url):
-    return urlopen(Request(url, headers={"User-Agent": "OfflineBean-model-fetch/1.0"}), timeout=45)
+    return urlopen(Request(url, headers={"User-Agent": "LingLink-Offline-model-fetch/1.0"}), timeout=45)
 
 
 def sha256_file(path):

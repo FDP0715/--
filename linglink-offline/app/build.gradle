@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'com.offlinebean.android'
+    namespace 'com.linglink.offline'
     compileSdk 36
 
     defaultConfig {
-        applicationId 'com.offlinebean.android'
+        applicationId 'com.linglink.offline'
         minSdk 24
         targetSdk 36
         versionCode 1

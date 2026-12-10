@@ -1,6 +1,6 @@
 # 38 种离线朗读语言选项
 
-`dist/offline-bean-models-all-tts.zip` 覆盖 Demo 翻译菜单的全部 38 个语言选项。
+`dist/linglink-offline-models-all-tts.zip` 覆盖 Demo 翻译菜单的全部 38 个语言选项。
 普通话、繁体中文和英语共用一个中英双语权重；其他选项各选定一个与文字前端匹配的公开语音。
 这些是独立 Demo 的默认选择，不是从原 App 抽出的私有权重。
 
@@ -42,7 +42,7 @@
 ```sh
 python3 scripts/fetch-speech.py --extras
 python3 scripts/fetch-sherpa-mirror.py --tts
-python3 scripts/make-model-pack.py --tts all --output dist/offline-bean-models-all-tts.zip
+python3 scripts/make-model-pack.py --tts all --output dist/linglink-offline-models-all-tts.zip
 ```
 
 只补一门语音可用 `python3 scripts/fetch-sherpa-mirror.py --only tts-yue`，
@@ -54,11 +54,11 @@ python3 scripts/make-model-pack.py --tts all --output dist/offline-bean-models-a
 ```sh
 python3 -m venv .sdk-build/tts-host
 .sdk-build/tts-host/bin/python -m pip install sherpa-onnx==1.13.8
-.sdk-build/tts-host/bin/python scripts/smoke-tts-model-pack.py dist/offline-bean-models-all-tts.zip
+.sdk-build/tts-host/bin/python scripts/smoke-tts-model-pack.py dist/linglink-offline-models-all-tts.zip
 ```
 
 完整包的 518 个条目已在 macOS 逐个核对大小和 SHA-256；38 种语言均用原生文字生成了
 非静音 PCM。应用的 Java 导入器也在 Mac 上跑通了旧版 ZIP、新版 ZIP64 及拒绝异常路径的用例。
 这不等同于发音质量评测或安卓扬声器试听。Android instrumentation 同样覆盖
 模型导入与各语言合成，可以给 `DeviceSmoke` 传 `-e expectedVoices 38` 测试已导入完整包的设备。
-本次真机在传输预览包时断开，最终版的全部 38 项尚未在真机跑完。
+在 ARM64、Android API 31 真机上，完整 ZIP 导入和 38 个默认朗读样本也全部通过。

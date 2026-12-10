@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
-project(offlinebean_translation LANGUAGES C CXX)
+project(linglink_offline_translation LANGUAGES C CXX)
 
-set(LLAMA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/llama.cpp-b8157"
+set(LLAMA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/llama.cpp-1e411d8f5a1e23525fa3265dfb4bd76265465397"
     CACHE PATH "Path to pinned llama.cpp source")
 if(NOT EXISTS "${LLAMA_SOURCE_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "Run scripts/fetch-translation-build.sh to fetch llama.cpp")
@@ -33,12 +33,12 @@ add_subdirectory("${LLAMA_SOURCE_DIR}" llama EXCLUDE_FROM_ALL)
 
 add_library(translation_core STATIC translation_engine.cpp)
 target_compile_features(translation_core PUBLIC cxx_std_17)
-target_link_libraries(translation_core PUBLIC common)
+target_link_libraries(translation_core PUBLIC llama-common)
 
 if(ANDROID)
-    add_library(offlinebean_translation SHARED translation_jni.cpp)
-    target_link_libraries(offlinebean_translation PRIVATE translation_core)
-    target_link_options(offlinebean_translation PRIVATE
+    add_library(linglink_offline_translation SHARED translation_jni.cpp)
+    target_link_libraries(linglink_offline_translation PRIVATE translation_core)
+    target_link_options(linglink_offline_translation PRIVATE
         "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
 else()
     add_executable(translation_smoke translation_smoke.cpp)

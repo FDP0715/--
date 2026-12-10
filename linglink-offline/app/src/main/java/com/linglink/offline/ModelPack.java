@@ -1,4 +1,4 @@
-package com.offlinebean.android;
+package com.linglink.offline;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -55,7 +55,7 @@ final class ModelPack {
         try (ZipInputStream zip = new ZipInputStream(input)) {
             ZipEntry first = zip.getNextEntry();
             if (first == null || !first.getName().equals("manifest.json") || first.isDirectory()) {
-                throw new IOException("这不是离线豆角模型包，缺少 manifest.json");
+                throw new IOException("这不是linglink-offline 模型包，缺少 manifest.json");
             }
             byte[] buffer = new byte[128 * 1024];
             ByteArrayOutputStream index = new ByteArrayOutputStream();
@@ -126,7 +126,8 @@ final class ModelPack {
     }
 
     private static boolean validPath(String path, int version) {
-        if (path.length() > 220 || !(path.startsWith("speech/") || path.startsWith("translation/"))) return false;
+        if (path.length() > 220 || !(path.startsWith("speech/") || path.startsWith("translation/")
+                || (version == 2 && path.startsWith("ocr/paddle/")))) return false;
         String[] parts = path.split("/", -1);
         for (int i = 0; i < parts.length; i++) {
             String part = parts[i];

@@ -44,6 +44,10 @@ ARCHIVES = (
         "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c", 160,
     ),
     Archive(
+        "kokoro-v1.0", "tts-models", "kokoro-int8-multi-lang-v1_0.tar.bz2",
+        "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653", 160,
+    ),
+    Archive(
         "qwen3-asr", "asr-models", "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
         "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96", 900,
     ),

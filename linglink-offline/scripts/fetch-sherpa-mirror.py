@@ -76,9 +76,28 @@ PACKS = {
     },
 }
 
+MARIAN_FILES = (
+    "onnx/encoder_model_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx",
+    "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+    "source.spm", "target.spm", "vocab.json", "special_tokens_map.json", "README.md",
+)
+MARIAN_PACKS = {
+    f"marian-onnx-{pair}": {
+        "repo": f"Xenova/opus-mt-{pair}",
+        "rev": revision,
+        "directory": f"marian-onnx/{pair}",
+        "required": MARIAN_FILES,
+        "include": MARIAN_FILES,
+    }
+    for pair, revision in {
+        "en-zh": "046f55aec303cdee3e0318604406d4df20f1e8ea",
+        "zh-en": "39d480d52a9ea3065a1f117adfe4dbc55de10e6f",
+    }.items()
+}
+
 
 def fetch(url):
-    return urlopen(Request(url, headers={"User-Agent": "OfflineBean-model-fetch/1.0"}), timeout=45)
+    return urlopen(Request(url, headers={"User-Agent": "LingLink-Offline-model-fetch/1.0"}), timeout=45)
 
 
 def verify(path, entry):
@@ -192,7 +211,7 @@ def install(name, pack, origin):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    all_packs = PACKS | TTS_PACKS
+    all_packs = PACKS | TTS_PACKS | MARIAN_PACKS
     parser.add_argument("--only", action="append", choices=all_packs)
     parser.add_argument("--tts", action="store_true", help="select the supplemental offline TTS voices")
     parser.add_argument("--source", choices=("mirror", "huggingface"), help="override each snapshot's default host")

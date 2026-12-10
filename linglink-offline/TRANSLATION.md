@@ -34,11 +34,14 @@ The APK's reported 1.25-bit build is not assumed to be available in this repo.
 - Model-pack member: `translation/hy-mt1.5-1.8b.gguf`
 - Android: `new File(context.getFilesDir(), "models/translation/hy-mt1.5-1.8b.gguf")`
 
-The Android APK packages the engine only. The refreshed `dist/offline-bean-models.zip`
+The Android APK packages the engine only. The refreshed `dist/linglink-offline-models.zip`
 includes Tencent's **HY-MT1.5-1.8B-Q4_K_M.gguf** (1,133,080,512 bytes), verified
 against publisher SHA-256 `4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7`.
-Re-import the ZIP into the existing app to activate translation. Hy-MT2 weights
-in `models/reference/` are not used by the current Android engine.
+The expanded ZIP additionally includes Hy-MT1.5 1.25-bit, Hy-MT2 Q4_K_M and
+Hy-MT2 1.25-bit. Choose among installed backends in the app's offline models section.
+The default remains Hy-MT1.5 Q4_K_M. Hy-MT2 uses its own prompt and starts generation
+from the assistant turn, as does Hy-MT1.5 1.25-bit. Marian and Wren checkpoints
+remain in the reference archive.
 
 ## Build and package the native engine
 
@@ -46,24 +49,30 @@ in `models/reference/` are not used by the current Android engine.
 bash scripts/fetch-translation-build.sh android
 ```
 
-The script fetches and verifies llama.cpp tag `b8157`, then uses CMake/Ninja and
-Android NDK `29.0.13846066` (or `ANDROID_NDK_ROOT`). It builds for API 24,
+The script fetches and verifies llama.cpp commit
+`1e411d8f5a1e23525fa3265dfb4bd76265465397` and applies an in-memory GGUF reader
+compatibility patch for the two published Tencent Stride16 variants. Their
+weight files are unchanged. The script uses CMake/Ninja and Android NDK
+`29.0.13846066` (or `ANDROID_NDK_ROOT`) and builds for API 24,
 `arm64-v8a`, baseline ARMv8-A, CPU-only, and 16 KiB ELF load segments. It outputs
-`app/src/main/jniLibs/arm64-v8a/libofflinebean_translation.so`. Usual Gradle
+`app/src/main/jniLibs/arm64-v8a/liblinglink_offline_translation.so`. Usual Gradle
 `jniLibs` packaging picks it up with no Gradle change or separate `libc++_shared.so`
 required. The `.so` is ignored by Git; build it before assembling an APK on a
-clean checkout. Keep `com.offlinebean.android.TranslationEngine` and its native
-method names if enabling R8 minification. llama.cpp is [MIT-licensed](https://github.com/ggml-org/llama.cpp/blob/b8157/LICENSE).
+clean checkout. Keep `com.linglink.offline.TranslationEngine` and its native
+method names if enabling R8 minification. llama.cpp is [MIT-licensed](https://github.com/ggml-org/llama.cpp/blob/1e411d8f5a1e23525fa3265dfb4bd76265465397/LICENSE).
 
 Host smoke test:
 
 ```sh
 bash scripts/fetch-translation-build.sh host
-app/src/main/cpp/build/host/translation_smoke \
+app/src/main/cpp/build/host-stq/translation_smoke \
   models/translation/hy-mt1.5-1.8b.gguf \
   $'将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释：\n\n你好，欢迎来到北京。' \
   $'Translate the following segment into Japanese, without additional explanation.\n\nThe train leaves at eight.'
 ```
+
+For the alternatives, pass `--assistant` before the GGUF path and use the selected
+model's prompt format.
 
 The host build passed missing-model handling and consecutive inference on
 the official Q4_K_M GGUF. The Android binary was checked for JNI exports,
@@ -80,10 +89,8 @@ ms id tl hi zh-Hant pl cs nl km my fa gu ur te mr he bn ta uk bo kk mn ug yue`.
 engine accepts common regional forms and maps Traditional Chinese aliases to
 `zh-Hant`. Use `zh` for Simplified Chinese and `yue` for Cantonese.
 
-The engine uses Tencent's Chinese/full-language-name instruction for Chinese
-language varieties and its English instruction for other pairs. It renders
-the embedded GGUF chat template as a single user message, with
-`add_generation_prompt=false` as in Tencent's example. It uses a 4,096-token
+The engine uses Tencent's model-specific translation instructions and the
+embedded GGUF chat template. It uses a 4,096-token
 context, with up to 2,048 input tokens including the template and up to 2,048
 generated tokens. Split long text into segments; over-limit calls fail instead
 of silently truncating. Model RAM, quality, and latency depend on the selected

@@ -1,4 +1,4 @@
-package com.offlinebean.android;
+package com.linglink.offline;
 
 import android.content.Context;
 
@@ -19,6 +19,41 @@ import java.util.concurrent.TimeUnit;
 /** Offline text translation; call translate/provision on a worker thread. */
 public final class TranslationEngine implements AutoCloseable {
     public static final String MODEL_FILE_NAME = "hy-mt1.5-1.8b.gguf";
+
+    public enum Backend {
+        HY_MT15_Q4_K_M("Hy-MT1.5 · Q4_K_M", MODEL_FILE_NAME, false, false),
+        // The Sherry Stride16 model needs the Assistant suffix, unlike the default GGUF.
+        HY_MT15_1_25BIT("Hy-MT1.5 · 1.25-bit", "hy-mt1.5-1.25bit.gguf", false, true),
+        HY_MT2_Q4_K_M("Hy-MT2 · Q4_K_M", "hy-mt2-q4_k_m.gguf", true, true),
+        HY_MT2_1_25BIT("Hy-MT2 · 1.25-bit", "hy-mt2-1.25bit.gguf", true, true);
+
+        public final String label;
+        public final String relativePath;
+        private final boolean hyMt2;
+        private final boolean addGenerationPrompt;
+
+        Backend(String label, String filename, boolean hyMt2, boolean addGenerationPrompt) {
+            this.label = label;
+            relativePath = "translation/" + filename;
+            this.hyMt2 = hyMt2;
+            this.addGenerationPrompt = addGenerationPrompt;
+        }
+
+        /** Whether a readable model file is present under the imported models directory. */
+        public boolean installed(File modelsRoot) {
+            return available(modelIn(modelsRoot));
+        }
+
+        private File modelIn(File modelsRoot) {
+            return new File(Objects.requireNonNull(modelsRoot, "modelsRoot"), relativePath);
+        }
+
+        private static boolean available(File file) {
+            return file.isFile() && file.canRead() && file.length() > 0;
+        }
+    }
+
+    public static final Backend DEFAULT_BACKEND = Backend.HY_MT15_Q4_K_M;
 
     private static final Map<String, Language> LANGUAGES;
 
@@ -65,23 +100,29 @@ public final class TranslationEngine implements AutoCloseable {
         LANGUAGES = Collections.unmodifiableMap(languages);
     }
 
+    private final Backend backend;
     private final File model;
     private final boolean useMlKit;
     private long handle;
     private boolean closed;
 
     public TranslationEngine(Context context) {
-        this(context, false);
+        this(context, DEFAULT_BACKEND);
     }
 
-    private TranslationEngine(Context context, boolean useMlKit) {
-        model = new File(new File(context.getFilesDir(), "models/translation"), MODEL_FILE_NAME);
+    public TranslationEngine(Context context, Backend backend) {
+        this(context, backend, false);
+    }
+
+    private TranslationEngine(Context context, Backend backend, boolean useMlKit) {
+        this.backend = Objects.requireNonNull(backend, "backend");
+        model = backend.modelIn(new File(context.getFilesDir(), "models"));
         this.useMlKit = useMlKit;
     }
 
     /** Explicitly select Google ML Kit when the Tencent weights cannot be provisioned. */
     public static TranslationEngine mlKitFallback(Context context) {
-        return new TranslationEngine(context, true);
+        return new TranslationEngine(context, DEFAULT_BACKEND, true);
     }
 
     public static Set<String> supportedLanguages() {
@@ -103,7 +144,7 @@ public final class TranslationEngine implements AutoCloseable {
             return MlKit.run(text, source, target, false);
         }
 
-        String prompt = prompt(text, source, target);
+        String prompt = prompt(text, source, target, backend);
         if (prompt.length() > 32768) {
             throw new IllegalArgumentException("Text exceeds the Hy-MT input limit");
         }
@@ -112,16 +153,19 @@ public final class TranslationEngine implements AutoCloseable {
             throw new IllegalArgumentException("Text exceeds the Hy-MT UTF-8 input limit");
         }
         if (handle == 0) {
-            if (!model.isFile() || !model.canRead()) {
-                throw new FileNotFoundException("Missing Hy-MT model: " + model);
+            if (!Backend.available(model)) {
+                throw new FileNotFoundException("Missing " + backend.label + " model: " + model);
             }
             try {
-                System.loadLibrary("offlinebean_translation");
+                System.loadLibrary("linglink_offline_translation");
+                byte[] path = model.getAbsolutePath().getBytes(StandardCharsets.UTF_8);
+                int threads = Runtime.getRuntime().availableProcessors();
+                handle = backend.addGenerationPrompt
+                        ? nativeOpenWithAssistantPrompt(path, threads) : nativeOpen(path, threads);
             } catch (UnsatisfiedLinkError error) {
-                throw new IOException("The Android ARM64 Hy-MT native library is unavailable", error);
+                throw new IOException("The Android ARM64 Hy-MT native library is unavailable or out of date",
+                        error);
             }
-            handle = nativeOpen(model.getAbsolutePath().getBytes(StandardCharsets.UTF_8),
-                    Runtime.getRuntime().availableProcessors());
             if (handle == 0) {
                 throw new IOException("Hy-MT did not initialize");
             }
@@ -161,10 +205,19 @@ public final class TranslationEngine implements AutoCloseable {
     }
 
     static String prompt(String text, String source, String target) {
+        return prompt(text, source, target, DEFAULT_BACKEND);
+    }
+
+    static String prompt(String text, String source, String target, Backend backend) {
         Language language = LANGUAGES.get(target);
         if (isChinese(source) || isChinese(target)) {
             return "将以下文本翻译为" + language.chinese + "，注意只需要输出翻译后的结果，不要额外解释：\n\n"
                     + text;
+        }
+        if (backend.hyMt2) {
+            return "Translate the following text into " + language.english
+                    + ". Note that you should only output the translated result without any "
+                    + "additional explanation:\n\n" + text;
         }
         return "Translate the following segment into " + language.english
                 + ", without additional explanation.\n\n" + text;
@@ -267,6 +320,7 @@ public final class TranslationEngine implements AutoCloseable {
     }
 
     private static native long nativeOpen(byte[] path, int threads) throws IOException;
+    private static native long nativeOpenWithAssistantPrompt(byte[] path, int threads) throws IOException;
     private static native byte[] nativeTranslate(long handle, byte[] prompt);
     private static native void nativeClose(long handle);
 }

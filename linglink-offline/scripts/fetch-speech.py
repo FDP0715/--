@@ -20,6 +20,8 @@ SHERPA_VERSION = "1.13.8"
 AAR = ROOT / "app" / "libs" / f"sherpa-onnx-{SHERPA_VERSION}.aar"
 AAR_SHA256 = "633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96"
 RECEIPT = "speech-pack.json"
+VAD_NAME = "silero_vad.onnx"
+VAD_SHA256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
 
 
 @dataclass(frozen=True)
@@ -187,6 +189,18 @@ def run(args, cache):
             staged.replace(AAR)
     verify_hash(AAR, AAR_SHA256)
     print(f"Verified {AAR.relative_to(ROOT)}", flush=True)
+    if args.vad:
+        vad = SPEECH / "extras" / "silero-vad" / VAD_NAME
+        if not args.verify and not vad.exists():
+            source = download(f"{RELEASES}/asr-models/{VAD_NAME}", VAD_NAME, VAD_SHA256, cache)
+            vad.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".silero-", dir=vad.parent) as stage:
+                staging = Path(stage) / VAD_NAME
+                shutil.copyfile(source, staging)
+                verify_hash(staging, VAD_SHA256)
+                staging.replace(vad)
+        verify_hash(vad, VAD_SHA256)
+        print(f"Verified {vad.relative_to(ROOT)}", flush=True)
     for pack in PACKS:
         if pack.extra and not args.extras:
             continue
@@ -200,6 +214,7 @@ def run(args, cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extras", action="store_true", help="also install/verify Whisper and Piper")
+    parser.add_argument("--vad", action="store_true", help="also install/verify the optional Silero VAD model")
     parser.add_argument("--verify", action="store_true", help="verify installed files without downloading")
     parser.add_argument("--cache-dir", type=Path, help="reuse or retain the original checked archives")
     args = parser.parse_args()

@@ -8,7 +8,7 @@
 
 namespace {
 
-using offlinebean::TranslationEngine;
+using linglink::TranslationEngine;
 
 std::string bytes(JNIEnv *env, jbyteArray input) {
     const auto length = env->GetArrayLength(input);
@@ -25,17 +25,13 @@ void report(JNIEnv *env, const char *type, const char *message) {
     }
 }
 
-} // namespace
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_offlinebean_android_TranslationEngine_nativeOpen(
-    JNIEnv *env, jclass, jbyteArray path, jint threads) {
+jlong open(JNIEnv *env, jbyteArray path, jint threads, bool add_generation_prompt) {
     try {
         const auto model_path = bytes(env, path);
         if (env->ExceptionCheck()) {
             return 0;
         }
-        return reinterpret_cast<jlong>(new TranslationEngine(model_path, threads));
+        return reinterpret_cast<jlong>(new TranslationEngine(model_path, threads, add_generation_prompt));
     } catch (const std::exception &error) {
         report(env, "java/io/IOException", error.what());
     } catch (...) {
@@ -44,8 +40,22 @@ Java_com_offlinebean_android_TranslationEngine_nativeOpen(
     return 0;
 }
 
+} // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_linglink_offline_TranslationEngine_nativeOpen(
+    JNIEnv *env, jclass, jbyteArray path, jint threads) {
+    return open(env, path, threads, false);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_linglink_offline_TranslationEngine_nativeOpenWithAssistantPrompt(
+    JNIEnv *env, jclass, jbyteArray path, jint threads) {
+    return open(env, path, threads, true);
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_offlinebean_android_TranslationEngine_nativeTranslate(
+Java_com_linglink_offline_TranslationEngine_nativeTranslate(
     JNIEnv *env, jclass, jlong handle, jbyteArray input) {
     try {
         const auto instruction = bytes(env, input);
@@ -69,6 +79,6 @@ Java_com_offlinebean_android_TranslationEngine_nativeTranslate(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_offlinebean_android_TranslationEngine_nativeClose(JNIEnv *, jclass, jlong handle) {
+Java_com_linglink_offline_TranslationEngine_nativeClose(JNIEnv *, jclass, jlong handle) {
     delete reinterpret_cast<TranslationEngine *>(handle);
 }

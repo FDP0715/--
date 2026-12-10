@@ -3,11 +3,11 @@
 #include <memory>
 #include <string>
 
-namespace offlinebean {
+namespace linglink {
 
 class TranslationEngine {
 public:
-    TranslationEngine(const std::string &path, int threads);
+    TranslationEngine(const std::string &path, int threads, bool add_generation_prompt = false);
     ~TranslationEngine();
     // A single user message, already formatted per Tencent's translation instructions.
     std::string translate(const std::string &instruction);
@@ -17,4 +17,4 @@ private:
     std::unique_ptr<State> state_;
 };
 
-} // namespace offlinebean
+} // namespace linglink

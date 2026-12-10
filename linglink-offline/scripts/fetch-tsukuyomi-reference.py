@@ -17,7 +17,7 @@ DIRECTORY = Path(__file__).resolve().parents[1] / "models/reference/piper-plus-t
 
 
 def fetch(url):
-    return urlopen(Request(url, headers={"User-Agent": "OfflineBean-model-fetch/1.0"}), timeout=35)
+    return urlopen(Request(url, headers={"User-Agent": "LingLink-Offline-model-fetch/1.0"}), timeout=35)
 
 
 def checksums(file, size):

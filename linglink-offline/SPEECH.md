@@ -13,17 +13,30 @@ python3 scripts/fetch-speech.py --verify
 
 Add `--extras` to either command for the two optional English models. Add `--cache-dir <path>` on a download to retain or reuse SHA-256-checked original archives. The fetcher pins the release URLs and archive hashes, extracts only selected files, and writes a per-file checksum receipt into each installed pack. Each pack is only published after it verifies. Existing packs are rechecked rather than overwritten; if a pack is corrupt, move it aside and rerun the download.
 
+Add `--vad` for the [public Silero VAD checkpoint](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)
+([Silero source and MIT license](https://github.com/snakers4/silero-vad)). The app uses it for pause-based
+segmenting, not speech recognition itself. Microphone samples are transcribed on a separate worker while
+capture continues; optional Android audio effects are device-dependent and do not run the original LocalVQE model.
+
 - Runtime: [Sherpa-ONNX Android AAR v1.13.8](https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-1.13.8.aar), 50,129,134 bytes. This release has both Supertonic 3 and the embedded eSpeak frontend for Piper and Mimic3; Sherpa 2.x removed that frontend. [Runtime license](https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/LICENSE).
 - Default ASR: [SenseVoice int8, 2024-07-17](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2), 163,002,883 download bytes. Automatic language selection covers Mandarin, English, Cantonese, Japanese and Korean, with inverse text normalization. See the [Sherpa model docs](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html) and the [original model project](https://github.com/FunAudioLLM/SenseVoice).
 - Default TTS: [MeloTTS Chinese + English](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2), 167,006,755 download bytes. It is one bilingual VITS voice, including mixed Chinese–English text. The archive's `model.int8.onnx` entry is a 133-byte Git LFS pointer, so the fetcher selects the real `model.onnx` rather than passing the pointer to ONNX Runtime. The model's README and license are retained. See [Sherpa's model docs](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/vits.html#vits-melo-tts-zh-en-chinese-english-1-speaker) and the [original model project](https://github.com/myshell-ai/MeloTTS).
 - Optional ASR: [Whisper tiny.en](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2), 118,071,777 download bytes. Only the int8 encoder/decoder are installed. This pack is English-only.
 - Optional TTS: [Piper Lessac low int8](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-low-int8.tar.bz2), 21,070,568 download bytes. Includes phonemizer data and the upstream model card. This pack is English-only.
 
-The installed base speech tree is about 399 MiB. The optional packs add about 135 MiB in `models/speech/extras` for local experimentation. The optional English weights are not selected by `SpeechEngine`. Extended TTS archives include one shared copy of the eSpeak data; model pack v2 explicitly permits its `voices/!v` directory while preserving the general path restrictions.
+The installed base speech tree is about 399 MiB. The optional English packs add
+about 135 MiB under `models/speech/extras`. The expanded ZIP maps them into the
+selectable ASR and TTS paths alongside Paraformer, Zipformer-CTC, Qwen3-ASR,
+and Kokoro. Extended TTS archives include one shared copy of the eSpeak data;
+model pack v2 accepts its `voices/!v` directory while preserving the general
+path restrictions.
 
 ## Android integration
 
-Ship only `app/libs/sherpa-onnx-1.13.8.aar`, plus `implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'`. There is no separate ONNX Runtime dependency: the AAR includes it with Sherpa JNI for `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`. The current app is built only for `arm64-v8a`; all native features would need to support any additional ABI.
+Speech uses `app/libs/sherpa-onnx-1.13.8.aar` and Kotlin stdlib. The AAR includes
+ONNX Runtime with Sherpa JNI for `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`.
+The separate Java/JNI bindings for PaddleOCR link against the same ONNX Runtime,
+not a second copy. The current app builds only for `arm64-v8a`.
 
 The engine requires this tree under `context.getFilesDir()`:
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a checked local model tree into the archive consumed by Offline Bean."""
+"""Package a checked local model tree into the archive consumed by LingLink Offline."""
 import argparse
 import hashlib
 import json
@@ -8,18 +8,19 @@ import shutil
 import zipfile
 from pathlib import Path
 
+from android_extra_pack import EXTRA_CODES, extra_files
 from android_tts_pack import ALL_TTS_CODES, ESPEAK_PREFIX, voice_files
 
 PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(models, output, tts=()):
+def build(models, output, tts=(), extras=()):
     files = []
     names = set()
     total = 0
-    version = 2 if tts else 1
-    limit = (8 if tts else 4) * 1024**3
+    version = 2 if tts or extras else 1
+    limit = (8 if version == 2 else 4) * 1024**3
 
     def add(path, source, expected=None):
         nonlocal total
@@ -54,8 +55,12 @@ def build(models, output, tts=()):
             ):
                 continue
             add(relative.as_posix(), item)
-    if tts:
-        for path, source, digest in voice_files(models, tts):
+    if tts or extras:
+        phonemizer = bool({"all", "piper-lessac", "kokoro", "kokoro-v1.0"}.intersection(extras))
+        for path, source, digest in voice_files(models, tts, phonemizer):
+            add(path, source, digest)
+    if extras:
+        for path, source, digest in extra_files(models, extras):
             add(path, source, digest)
     if not 0 < total <= limit or len(files) > 1024:
         raise ValueError("Invalid pack size or file count")
@@ -65,9 +70,11 @@ def build(models, output, tts=()):
     output.parent.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(output.parent).free < total + 1024**2:
         raise ValueError("Not enough disk space for the output archive")
+    print(f"Verified sources for {len(files)} members ({total:,} bytes); writing {output}", flush=True)
     temp = output.with_name(output.name + ".part")
     try:
-        with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_STORED) as archive:
+        compression = zipfile.ZIP_DEFLATED if extras else zipfile.ZIP_STORED
+        with zipfile.ZipFile(temp, "w", compression=compression, compresslevel=1 if extras else None) as archive:
             archive.writestr("manifest.json", index)
             for item, info in files:
                 if isinstance(item, bytes):
@@ -83,8 +90,10 @@ def build(models, output, tts=()):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, default=ROOT / "models")
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/offline-bean-models.zip")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/linglink-offline-models.zip")
     parser.add_argument("--tts", action="append", choices=["core", "all", *sorted(ALL_TTS_CODES)],
                         help="include additional voices; repeat language codes, or select a preset")
+    parser.add_argument("--extra", action="append", choices=["all", *sorted(EXTRA_CODES)],
+                        help="include a verified alternative backend; repeat to select multiple")
     args = parser.parse_args()
-    build(args.models, args.output, args.tts)
+    build(args.models, args.output, args.tts or (), args.extra or ())

@@ -7,18 +7,19 @@
 #include <cstdint>
 #include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
-namespace offlinebean {
+namespace linglink {
 namespace {
 
 constexpr int32_t kContext = 4096;
 constexpr int32_t kBatch = 256;
 constexpr int32_t kMaxGenerated = 2048;
 constexpr size_t kMaxInputBytes = 32 * 1024;
-// Tencent's deployment examples explicitly stop on this token.
-constexpr llama_token kHyMtStop = 127960;
+// Tencent's templates end an assistant turn with this token. Its ID varies by tokenizer.
+constexpr char kAssistantEnd[] = "<｜hy_place▁holder▁no▁2｜>";
 
 using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
 using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;
@@ -31,17 +32,30 @@ void decode(llama_context *context, llama_token *tokens, int32_t count) {
     }
 }
 
+template <typename Init>
+llama_sampler * make_penalties(Init init, const llama_vocab *vocab) {
+    // The STQ-capable upstream revision also takes the vocabulary size.
+    if constexpr (std::is_invocable_v<Init, int32_t, int32_t, float, float, float>) {
+        return init(llama_vocab_n_tokens(vocab), kContext, 1.05f, 0.0f, 0.0f);
+    } else {
+        return init(kContext, 1.05f, 0.0f, 0.0f);
+    }
+}
+
 } // namespace
 
 struct TranslationEngine::State {
     Model model{nullptr, llama_model_free};
     Context context{nullptr, llama_free};
     common_chat_templates_ptr templates;
+    llama_token assistant_end = LLAMA_TOKEN_NULL;
+    bool add_generation_prompt = false;
 };
 
-TranslationEngine::TranslationEngine(const std::string &path, int threads)
+TranslationEngine::TranslationEngine(const std::string &path, int threads, bool add_generation_prompt)
     : state_(std::make_unique<State>()) {
     std::call_once(backend_initialized, [] { llama_backend_init(); });
+    state_->add_generation_prompt = add_generation_prompt;
 
     auto model_params = llama_model_default_params();
     model_params.n_gpu_layers = 0;
@@ -53,6 +67,12 @@ TranslationEngine::TranslationEngine(const std::string &path, int threads)
         throw std::runtime_error("Hy-MT GGUF is missing its tokenizer chat template");
     }
     state_->templates = common_chat_templates_init(state_->model.get(), "");
+    const auto *vocab = llama_model_get_vocab(state_->model.get());
+    llama_token assistant_end;
+    if (llama_tokenize(vocab, kAssistantEnd, sizeof(kAssistantEnd) - 1,
+            &assistant_end, 1, false, true) == 1) {
+        state_->assistant_end = assistant_end;
+    }
 
     auto ctx_params = llama_context_default_params();
     ctx_params.n_ctx = kContext;
@@ -77,14 +97,14 @@ std::string TranslationEngine::translate(const std::string &instruction) {
     const auto *vocab = llama_model_get_vocab(state_->model.get());
 
     common_chat_templates_inputs chat;
-    chat.add_generation_prompt = false;
+    chat.add_generation_prompt = state_->add_generation_prompt;
     common_chat_msg message;
     message.role = "user";
     message.content = instruction;
     chat.messages.push_back(std::move(message));
     const auto prompt = common_chat_templates_apply(state_->templates.get(), chat).prompt;
 
-    // Reserve room for the full documented generation budget; don't truncate source text.
+    // Reserve room for the full app generation budget; don't truncate source text.
     const int32_t max_prompt = static_cast<int32_t>(llama_n_ctx(ctx)) - kMaxGenerated;
     std::vector<llama_token> prompt_tokens(max_prompt);
     const int32_t prompt_size = llama_tokenize(vocab, prompt.data(),
@@ -106,7 +126,7 @@ std::string TranslationEngine::translate(const std::string &instruction) {
     auto sampler_params = llama_sampler_chain_default_params();
     sampler_params.no_perf = true;
     Sampler chain(llama_sampler_chain_init(sampler_params), llama_sampler_free);
-    llama_sampler_chain_add(chain.get(), llama_sampler_init_penalties(kContext, 1.05f, 0.0f, 0.0f));
+    llama_sampler_chain_add(chain.get(), make_penalties(llama_sampler_init_penalties, vocab));
     for (const auto token : prompt_tokens) {
         llama_sampler_accept(chain.get(), token);
     }
@@ -117,10 +137,11 @@ std::string TranslationEngine::translate(const std::string &instruction) {
 
     std::vector<llama_token> output;
     output.reserve(kMaxGenerated);
+    const auto eos = llama_vocab_eos(vocab);
     bool stopped = false;
     for (int i = 0; i < kMaxGenerated; ++i) {
         auto token = llama_sampler_sample(chain.get(), ctx, -1);
-        if (llama_vocab_is_eog(vocab, token) || token == kHyMtStop) {
+        if (llama_vocab_is_eog(vocab, token) || token == eos || token == state_->assistant_end) {
             stopped = true;
             break;
         }
@@ -153,4 +174,4 @@ std::string TranslationEngine::translate(const std::string &instruction) {
     return result;
 }
 
-} // namespace offlinebean
+} // namespace linglink

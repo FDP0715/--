@@ -39,7 +39,7 @@ SUPER_FILES = ("duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector
                "vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin")
 
 
-def verify(archive, output):
+def verify(archive, output=None):
     with zipfile.ZipFile(archive) as pack:
         manifest = json.loads(pack.read("manifest.json"))
         index = {item["path"]: item for item in manifest["files"]}
@@ -51,9 +51,9 @@ def verify(archive, output):
             relative = PurePosixPath(path)
             if relative.is_absolute() or ".." in relative.parts or "\\" in path:
                 raise ValueError(f"Invalid ZIP entry: {path}")
-            target = output / relative
-            extract = path.startswith(("speech/tts/", f"speech/{MELO}/"))
+            extract = output is not None and path.startswith(("speech/tts/", f"speech/{MELO}/"))
             if extract:
+                target = output / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
             digest = hashlib.sha256()
             size = 0
@@ -117,12 +117,16 @@ def synthesize(sherpa, speech, code):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--verify-only", action="store_true", help="verify ZIP members without extracting or running inference")
     args = parser.parse_args()
+    if args.verify_only:
+        verify(args.archive)
+        return
     import sherpa_onnx
 
     if set(SAMPLES) != ALL_TTS_CODES:
         raise ValueError("Smoke samples do not cover the full language menu")
-    with tempfile.TemporaryDirectory(prefix="offline-bean-tts-") as work:
+    with tempfile.TemporaryDirectory(prefix="linglink-offline-tts-") as work:
         output = Path(work)
         verify(args.archive, output)
         for code in sorted(ALL_TTS_CODES):

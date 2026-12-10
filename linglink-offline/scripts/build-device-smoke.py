@@ -21,31 +21,33 @@ test.mkdir(exist_ok=True)
 (test / "dex").mkdir(exist_ok=True)
 manifest = test / "AndroidManifest.xml"
 manifest.write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.offlinebean.android.smoke">
+    package="com.linglink.offline.smoke">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
     <application android:hasCode="true" />
-    <instrumentation android:name="com.offlinebean.android.DeviceSmoke"
-        android:targetPackage="com.offlinebean.android" />
+    <instrumentation android:name="com.linglink.offline.DeviceSmoke"
+        android:targetPackage="com.linglink.offline" />
 </manifest>
 """, encoding="utf-8")
 program = work / "package/program.jar"
 jars = [
     program, *sorted((work / "package/aar").rglob("classes.jar")),
+    *sorted((root / "app/libs").glob("*.jar")),
     *(path for path in sdk_build.app_artifacts() if path.suffix == ".jar")
 ]
 classpath = os.pathsep.join(map(str, [platform, *jars]))
 run(jdk / "javac", "--release", "17", "-classpath", classpath, "-encoding", "UTF-8", "-d", test / "classes",
-    root / "app/src/androidTest/java/com/offlinebean/android/DeviceSmoke.java")
+    root / "app/src/androidTest/java/com/linglink/offline/DeviceSmoke.java")
 run(jdk / "jar", "cf", test / "test.jar", "-C", test / "classes", ".")
 run(jdk / "java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "24",
     "--lib", platform, *[x for jar in jars for x in ("--classpath", jar)],
     "--output", test / "dex", test / "test.jar")
 unsigned = test / "unsigned.apk"
 run(tools / "aapt2", "link", "-o", unsigned, "-I", platform, "--manifest", manifest)
-fixture = root / "models/speech/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/test_wavs/en.wav"
+fixtures = root / "models/speech/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/test_wavs"
 with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as apk:
     apk.write(test / "dex/classes.dex", "classes.dex")
-    apk.write(fixture, "assets/en.wav")
+    for language in ("en", "zh"):
+        apk.write(fixtures / f"{language}.wav", f"assets/{language}.wav")
 key = Path(os.environ.get("ANDROID_DEBUG_KEYSTORE", work / "debug.keystore"))
 run(jdk / "java", "-jar", tools / "lib/apksigner.jar", "sign", "--ks", key,
     "--ks-pass", "pass:android", "--key-pass", "pass:android", "--ks-key-alias", "androiddebugkey",

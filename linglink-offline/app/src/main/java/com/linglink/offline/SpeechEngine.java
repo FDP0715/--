@@ -1,4 +1,4 @@
-package com.offlinebean.android;
+package com.linglink.offline;
 
 import android.content.Context;
 import android.media.AudioAttributes;
@@ -7,16 +7,14 @@ import android.media.AudioTrack;
 import android.os.SystemClock;
 
 import com.k2fsa.sherpa.onnx.GeneratedAudio;
-import com.k2fsa.sherpa.onnx.OfflineModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineRecognizer;
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
-import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineStream;
 import com.k2fsa.sherpa.onnx.OfflineTts;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -25,7 +23,7 @@ public final class SpeechEngine implements AutoCloseable {
     public static final String MODELS_PATH = "models/speech";
     public static final int INPUT_SAMPLE_RATE = 16_000;
 
-    private static final String ASR_PACK = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17";
+    private static final int MIN_ASR_SAMPLES = INPUT_SAMPLE_RATE / 40;
     private static final long PLAYBACK_STALL_MS = 10_000;
 
     private final File modelRoot;
@@ -35,6 +33,7 @@ public final class SpeechEngine implements AutoCloseable {
 
     private volatile boolean closed;
     private OfflineRecognizer recognizer;
+    private OfflineAsr recognizerAsr;
     private OfflineTts tts;
     private String ttsKey;
 
@@ -44,24 +43,82 @@ public final class SpeechEngine implements AutoCloseable {
 
     /** Decodes a complete utterance: normalized mono float PCM at 16 kHz. Call off the UI thread. */
     public String transcribe(float[] samples) throws Exception {
+        return transcribe(samples, OfflineAsr.SENSE_VOICE);
+    }
+
+    /** Decodes with the requested installed backend. Call off the UI thread. */
+    public String transcribe(float[] samples, OfflineAsr asr) throws Exception {
         Objects.requireNonNull(samples, "samples");
+        Objects.requireNonNull(asr, "asr");
         synchronized (recognizerLock) {
             requireOpen();
-            if (samples.length < INPUT_SAMPLE_RATE / 40) {
+            if (samples.length < MIN_ASR_SAMPLES) {
                 return "";
             }
-            if (recognizer == null) {
-                recognizer = createRecognizer();
+            loadRecognizer(asr);
+
+            int limit = asr.maxChunkSamples();
+            if (samples.length <= limit) {
+                return decode(samples);
             }
-            OfflineStream stream = recognizer.createStream();
-            try {
-                stream.acceptWaveform(samples, INPUT_SAMPLE_RATE);
-                recognizer.decode(stream);
-                return recognizer.getResult(stream).getText().trim();
-            } finally {
-                stream.release();
+            StringBuilder result = new StringBuilder();
+            for (int from = 0; from < samples.length;) {
+                int to = chunkEnd(samples, from, limit);
+                if (containsNonzeroSample(samples, from, to)) {
+                    String text = decode(Arrays.copyOfRange(samples, from, to));
+                    if (!text.isEmpty()) {
+                        if (result.length() != 0) result.append(' ');
+                        result.append(text);
+                    }
+                }
+                from = to;
+            }
+            return result.toString();
+        }
+    }
+
+    private String decode(float[] samples) {
+        OfflineStream stream = recognizer.createStream();
+        try {
+            stream.acceptWaveform(samples, INPUT_SAMPLE_RATE);
+            recognizer.decode(stream);
+            return recognizer.getResult(stream).getText().trim();
+        } finally {
+            stream.release();
+        }
+    }
+
+    private static boolean containsNonzeroSample(float[] samples, int from, int to) {
+        // Avoid feeding an entirely silent split to a decoder that may output a silence marker.
+        for (int i = from; i < to; i++) {
+            if (samples[i] != 0.0f) return true;
+        }
+        return false;
+    }
+
+    private static int chunkEnd(float[] samples, int from, int limit) {
+        if (samples.length - from <= limit) return samples.length;
+        // Avoid leaving a sliver of audio with too little context for the final decode.
+        return quietCut(samples, from, Math.min(from + limit, samples.length - INPUT_SAMPLE_RATE));
+    }
+
+    // Choose the quietest 20 ms frame in the two seconds before the decoder's limit.
+    private static int quietCut(float[] samples, int from, int limit) {
+        int frame = INPUT_SAMPLE_RATE / 50;
+        int searchFrom = Math.max(from, limit - 2 * INPUT_SAMPLE_RATE);
+        int cut = limit;
+        float lowest = Float.POSITIVE_INFINITY;
+        for (int end = limit; end - frame >= searchFrom; end -= frame) {
+            float energy = 0;
+            for (int i = end - frame; i < end; i++) {
+                energy += samples[i] * samples[i];
+            }
+            if (energy < lowest) {
+                cut = end - frame / 2;
+                lowest = energy;
             }
         }
+        return cut;
     }
 
     /**
@@ -73,6 +130,10 @@ public final class SpeechEngine implements AutoCloseable {
     }
 
     public void speak(String text, String language) throws Exception {
+        speak(text, language, OfflineVoice.Backend.DEFAULT);
+    }
+
+    void speak(String text, String language, OfflineVoice.Backend backend) throws Exception {
         String utterance = Objects.requireNonNull(text, "text").trim();
         long ticket = cancellation.get();
         synchronized (ttsLock) {
@@ -80,7 +141,7 @@ public final class SpeechEngine implements AutoCloseable {
             if (utterance.isEmpty() || isCancelled(ticket)) {
                 return;
             }
-            OfflineVoice voice = OfflineVoice.select(modelRoot, language);
+            OfflineVoice voice = OfflineVoice.select(modelRoot, language, backend);
             loadVoice(voice);
             if (!isCancelled(ticket)) {
                 GeneratedAudio audio = generate(voice, utterance, language);
@@ -92,9 +153,13 @@ public final class SpeechEngine implements AutoCloseable {
     }
 
     GeneratedAudio synthesize(String text, String language) throws IOException {
+        return synthesize(text, language, OfflineVoice.Backend.DEFAULT);
+    }
+
+    GeneratedAudio synthesize(String text, String language, OfflineVoice.Backend backend) throws IOException {
         synchronized (ttsLock) {
             requireOpen();
-            OfflineVoice voice = OfflineVoice.select(modelRoot, language);
+            OfflineVoice voice = OfflineVoice.select(modelRoot, language, backend);
             loadVoice(voice);
             return generate(voice, text, language);
         }
@@ -140,30 +205,28 @@ public final class SpeechEngine implements AutoCloseable {
             }
         } finally {
             synchronized (recognizerLock) {
-                if (recognizer != null) {
-                    recognizer.release();
-                    recognizer = null;
-                }
+                releaseRecognizer();
             }
         }
     }
 
-    private OfflineRecognizer createRecognizer() throws IOException {
-        File pack = new File(modelRoot, ASR_PACK);
-        OfflineSenseVoiceModelConfig senseVoice = new OfflineSenseVoiceModelConfig();
-        senseVoice.setModel(requireFile(pack, "model.int8.onnx"));
-        senseVoice.setLanguage("auto");
-        senseVoice.setUseInverseTextNormalization(true);
+    private void loadRecognizer(OfflineAsr asr) throws IOException {
+        if (recognizerAsr != asr) {
+            OfflineRecognizerConfig config = asr.configuration(modelRoot, cpuThreads());
+            // Validate files before switching, and keep only one native model in memory.
+            releaseRecognizer();
+            recognizer = new OfflineRecognizer(null, config);
+            recognizerAsr = asr;
+        }
+    }
 
-        OfflineModelConfig model = new OfflineModelConfig();
-        model.setSenseVoice(senseVoice);
-        model.setTokens(requireFile(pack, "tokens.txt"));
-        model.setModelType("sense_voice");
-        model.setNumThreads(cpuThreads());
-
-        OfflineRecognizerConfig config = new OfflineRecognizerConfig();
-        config.setModelConfig(model);
-        return new OfflineRecognizer(null, config);
+    private void releaseRecognizer() {
+        OfflineRecognizer previous = recognizer;
+        recognizer = null;
+        recognizerAsr = null;
+        if (previous != null) {
+            previous.release();
+        }
     }
 
     private void play(GeneratedAudio audio, long ticket) throws IOException, InterruptedException {
@@ -260,13 +323,5 @@ public final class SpeechEngine implements AutoCloseable {
 
     private static int cpuThreads() {
         return Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors()));
-    }
-
-    private static String requireFile(File directory, String name) throws IOException {
-        File file = new File(directory, name);
-        if (!file.isFile() || !file.canRead() || file.length() == 0) {
-            throw new FileNotFoundException("Missing offline speech model file: " + file);
-        }
-        return file.getAbsolutePath();
     }
 }

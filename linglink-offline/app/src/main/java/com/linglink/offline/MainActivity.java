@@ -1,4 +1,4 @@
-package com.offlinebean.android;
+package com.linglink.offline;
 
 import android.Manifest;
 import android.app.Activity;
@@ -7,6 +7,8 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.Typeface;
@@ -19,7 +21,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.ArrayAdapter;
+import android.widget.AdapterView;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -40,12 +44,18 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class MainActivity extends Activity {
-    private static final String TAG = "OfflineBean";
+    private static final String TAG = "LingLinkOffline";
     private static final int PAPER = Color.rgb(246, 248, 243);
     private static final int INK = Color.rgb(24, 43, 35);
     private static final int MUTED = Color.rgb(71, 96, 83);
@@ -53,11 +63,19 @@ public final class MainActivity extends Activity {
     private static final int PALE = Color.rgb(225, 238, 229);
     private static final int MIC_PERMISSION = 10, IMAGE = 20, PACK = 21;
     private static final String[] LANGUAGE_CODES = TranslationEngine.supportedLanguages().toArray(new String[0]);
+    private enum Ocr {
+        ML_KIT("ML Kit（内置）"), PADDLE("PP-OCRv6 + 文档方向检测");
+        private final String label;
+        Ocr(String label) { this.label = label; }
+        @Override public String toString() { return label; }
+    }
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private EditText input;
     private TextView output, status, modelsStatus;
     private Spinner source, target;
+    private Spinner asrChoice, translatorChoice, voiceChoice, ocrChoice;
+    private CheckBox liveCapture, liveTranslate, audioEffects;
     private Button record, translate, speak, ocr, install, swap;
     private volatile MicCapture capture;
     private boolean busy, destroyed;
@@ -65,6 +83,7 @@ public final class MainActivity extends Activity {
     // The worker owns inference and disposal. The UI can request TTS cancellation.
     private volatile SpeechEngine speech;
     private TranslationEngine translation;
+    private TranslationEngine.Backend loadedTranslator;
     private boolean speaking;
     private volatile boolean stopSpeaking;
     private String outputLanguage;
@@ -109,7 +128,7 @@ public final class MainActivity extends Activity {
 
         TextView eyebrow = text("●  本机处理 · 无需账号", 13, GREEN, true);
         page.addView(eyebrow);
-        page.addView(text("离线豆角", 35, INK, true));
+        page.addView(text("linglink-offline", 35, INK, true));
         page.addView(text("录音转写、文字翻译与图片识字", 16, MUTED, false));
 
         LinearLayout editor = card(page);
@@ -163,6 +182,13 @@ public final class MainActivity extends Activity {
         models.addView(text("离线模型", 18, INK, true));
         modelsStatus = text("", 14, MUTED, false);
         models.addView(modelsStatus);
+        asrChoice = modelChoice(models, "录音转写");
+        translatorChoice = modelChoice(models, "文字翻译");
+        voiceChoice = modelChoice(models, "语音朗读");
+        ocrChoice = modelChoice(models, "图片识字");
+        liveCapture = option(models, "按停顿分段转写（需要 Silero VAD）");
+        liveTranslate = option(models, "同时翻译分段结果");
+        audioEffects = option(models, "使用系统降噪和回声抑制（取决于设备）");
         install = button("导入模型包 ZIP", false, v -> pick(PACK, "*/*"));
         models.addView(install);
         status = text("", 14, GREEN, true);
@@ -183,7 +209,35 @@ public final class MainActivity extends Activity {
         modelsStatus.setText("语音包：" + (new File(models, "speech").isDirectory() ? "已导入" : "未导入")
             + "　翻译包：" + (new File(models, "translation").isDirectory() ? "已导入" : "未导入")
             + "\n离线朗读：" + voices + " / " + LANGUAGE_CODES.length + " 种语言"
-            + "\n图片识字支持中、日、韩、天城文和拉丁字母，模型已随应用安装。");
+            + "\n图片识字：ML Kit 内置" + (PaddleOcr.installed(models) ? "，PaddleOCR 已导入" : ""));
+        List<OfflineAsr> recognition = new ArrayList<>();
+        for (OfflineAsr asr : OfflineAsr.values()) {
+            if (asr == OfflineAsr.SENSE_VOICE || asr.installed(speechRoot)) recognition.add(asr);
+        }
+        setChoices(asrChoice, "asr", recognition);
+        List<TranslationEngine.Backend> translators = new ArrayList<>();
+        for (TranslationEngine.Backend backend : TranslationEngine.Backend.values()) {
+            if (backend == TranslationEngine.DEFAULT_BACKEND || backend.installed(models)) translators.add(backend);
+        }
+        setChoices(translatorChoice, "translator", translators);
+        List<OfflineVoice.Backend> voicesAvailable = new ArrayList<>();
+        for (OfflineVoice.Backend backend : OfflineVoice.Backend.values()) {
+            if (backend == OfflineVoice.Backend.DEFAULT) {
+                voicesAvailable.add(backend);
+                continue;
+            }
+            for (String code : LANGUAGE_CODES) {
+                if (OfflineVoice.installed(speechRoot, code, backend)) {
+                    voicesAvailable.add(backend);
+                    break;
+                }
+            }
+        }
+        setChoices(voiceChoice, "voice", voicesAvailable);
+        setChoices(ocrChoice, "ocr", PaddleOcr.installed(models)
+                ? Arrays.asList(Ocr.ML_KIT, Ocr.PADDLE) : Collections.singletonList(Ocr.ML_KIT));
+        if (!VoiceActivity.installed(speechRoot)) liveCapture.setChecked(false);
+        updateButtons();
     }
 
     private void pick(int request, String mime) {
@@ -211,7 +265,19 @@ public final class MainActivity extends Activity {
             });
         } else if (request == IMAGE) {
             String language = selected(source);
+            Ocr backend = (Ocr) ocrChoice.getSelectedItem();
             run("正在识别图片…", () -> {
+                if (backend == Ocr.PADDLE) {
+                    Bitmap bitmap = boundedBitmap(uri);
+                    try (PaddleOcr paddle = new PaddleOcr(new File(getFilesDir(), "models"))) {
+                        String text = paddle.recognize(bitmap).trim();
+                        if (text.isEmpty()) return "在图片里没有找到文字";
+                        onUi(() -> input.setText(text));
+                        return "PaddleOCR 识别完成";
+                    } finally {
+                        bitmap.recycle();
+                    }
+                }
                 InputImage image;
                 if (Build.VERSION.SDK_INT >= 28) {
                     image = InputImage.fromBitmap(ImageDecoder.decodeBitmap(
@@ -242,6 +308,30 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private Bitmap boundedBitmap(Uri uri) throws IOException {
+        if (Build.VERSION.SDK_INT >= 28) {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), uri),
+                (decoder, info, ignored) -> {
+                    int max = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+                    if (max > 2560) decoder.setTargetSampleSize((max + 2559) / 2560);
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+        }
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        try (InputStream stream = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(stream, null, opts);
+        }
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = 1;
+        while (Math.max(opts.outWidth, opts.outHeight) / opts.inSampleSize > 2560) opts.inSampleSize *= 2;
+        try (InputStream stream = getContentResolver().openInputStream(uri)) {
+            Bitmap image = BitmapFactory.decodeStream(stream, null, opts);
+            if (image == null) throw new IOException("无法解码图片");
+            return image;
+        }
+    }
+
     private void recordClicked() {
         if (capture != null) {
             capture.stopped = true;
@@ -265,22 +355,103 @@ public final class MainActivity extends Activity {
 
     private void startRecording() {
         if (busy || destroyed) return;
+        OfflineAsr asr = (OfflineAsr) asrChoice.getSelectedItem();
+        File speechRoot = new File(getFilesDir(), SpeechEngine.MODELS_PATH);
+        if (asr == null || !asr.installed(speechRoot)) {
+            status.setText("请先导入所选转写模型");
+            return;
+        }
+        boolean live = liveCapture.isChecked();
+        boolean interpret = live && liveTranslate.isChecked();
+        boolean enhance = audioEffects.isChecked();
+        String from = selected(source), to = selected(target);
+        TranslationEngine.Backend mt = (TranslationEngine.Backend) translatorChoice.getSelectedItem();
+        if (interpret && (mt == null || !mt.installed(new File(getFilesDir(), "models")))) {
+            status.setText("请先导入所选翻译模型");
+            return;
+        }
         MicCapture current = new MicCapture();
         capture = current;
         run("正在启动麦克风…", () -> {
-            float[] samples;
             try {
-                samples = current.read(() -> onUi(() -> status.setText("录音中，点击停止开始转写（最长 60 秒）")));
+                if (live) return transcribeLive(current, asr, speechRoot, enhance, interpret, mt, from, to);
+                float[] samples = current.read(
+                    () -> onUi(() -> status.setText("录音中，点击停止开始转写（最长 60 秒）")),
+                    null, enhance);
+                onUi(() -> status.setText("正在本机转写…"));
+                String text = speech().transcribe(samples, asr);
+                if (text == null || text.trim().isEmpty()) return "没有识别到语音";
+                onUi(() -> input.setText(text.trim()));
+                return "转写完成";
             } finally {
                 capture = null;
                 onUi(this::updateButtons);
             }
-            onUi(() -> status.setText("正在本机转写…"));
-            String text = speech().transcribe(samples);
-            if (text == null || text.trim().isEmpty()) return "没有识别到语音";
-            onUi(() -> input.setText(text.trim()));
-            return "转写完成";
         });
+    }
+
+    private String transcribeLive(MicCapture current, OfflineAsr asr, File speechRoot,
+                                  boolean enhance, boolean interpret, TranslationEngine.Backend mt,
+                                  String from, String to) throws Exception {
+        SpeechEngine speechEngine = speech();
+        ExecutorService decoder = Executors.newSingleThreadExecutor();
+        List<Future<?>> jobs = new ArrayList<>();
+        StringBuilder recognized = new StringBuilder(), translated = new StringBuilder();
+        java.util.function.Consumer<float[]> onSegment = pcm -> jobs.add(decoder.submit(() -> {
+            String sentence = speechEngine.transcribe(pcm, asr).trim();
+            if (sentence.isEmpty()) return null;
+            if (recognized.length() != 0) recognized.append('\n');
+            recognized.append(sentence);
+            String transcript = recognized.toString();
+            onUi(() -> input.setText(transcript));
+            if (interpret) {
+                String result = translateWith(mt, sentence, from, to);
+                if (translated.length() != 0) translated.append('\n');
+                translated.append(result);
+                String rendered = translated.toString();
+                onUi(() -> {
+                    output.setText(rendered);
+                    outputLanguage = to;
+                });
+            }
+            return null;
+        }));
+        Exception failure = null;
+        try (VoiceActivity vad = new VoiceActivity(speechRoot)) {
+            current.read(() -> onUi(() -> {
+                status.setText("录音中，停顿后显示分段结果（最长 60 秒）");
+                if (interpret) {
+                    output.setText("");
+                    outputLanguage = null;
+                }
+            }), pcm -> vad.accept(pcm, onSegment), enhance);
+            vad.finish(onSegment);
+        } catch (Exception error) {
+            failure = error;
+        } finally {
+            decoder.shutdown();
+        }
+        onUi(() -> status.setText("录音已结束，正在处理剩余分段…"));
+        for (Future<?> job : jobs) {
+            try {
+                job.get();
+            } catch (ExecutionException error) {
+                if (failure == null) failure = new IOException("分段识别或翻译失败", error.getCause());
+            }
+        }
+        if (failure != null) throw failure;
+        return recognized.length() == 0 ? "没有识别到语音" : interpret ? "分段转写和翻译完成" : "分段转写完成";
+    }
+
+    private String translateWith(TranslationEngine.Backend backend, String text, String from, String to)
+            throws Exception {
+        if (translation == null || backend != loadedTranslator) {
+            if (translation != null) translation.close();
+            translation = null;
+            translation = new TranslationEngine(getApplicationContext(), backend);
+            loadedTranslator = backend;
+        }
+        return translation.translate(text, from, to);
     }
 
     private void translateClicked() {
@@ -300,10 +471,13 @@ public final class MainActivity extends Activity {
             status.setText("源语言和目标语言相同");
             return;
         }
-        if (!requireModels("translation")) return;
+        TranslationEngine.Backend backend = (TranslationEngine.Backend) translatorChoice.getSelectedItem();
+        if (backend == null || !backend.installed(new File(getFilesDir(), "models"))) {
+            status.setText("请先导入所选翻译模型");
+            return;
+        }
         run("正在本机翻译，首次加载可能需要一些时间…", () -> {
-            if (translation == null) translation = new TranslationEngine(getApplicationContext());
-            String result = translation.translate(text, from, to);
+            String result = translateWith(backend, text, from, to);
             if (result == null || result.trim().isEmpty()) throw new IOException("模型没有返回译文");
             onUi(() -> {
                 output.setText(result.trim());
@@ -329,16 +503,17 @@ public final class MainActivity extends Activity {
         }
         String language = translated.isEmpty() ? selected(source)
                 : outputLanguage == null ? selected(target) : outputLanguage;
+        OfflineVoice.Backend backend = (OfflineVoice.Backend) voiceChoice.getSelectedItem();
         File speechRoot = new File(getFilesDir(), SpeechEngine.MODELS_PATH);
-        if (!OfflineVoice.installed(speechRoot, language)) {
-            status.setText("未导入" + languageName(language) + "朗读模型，请导入对应的模型包 ZIP");
+        if (backend == null || !OfflineVoice.installed(speechRoot, language, backend)) {
+            status.setText("所选语音不可朗读" + languageName(language) + "，请切换模型或导入语言包");
             return;
         }
         stopSpeaking = false;
         speaking = true;
         run("正在本机朗读…", () -> {
             SpeechEngine engine = speech();
-            if (!stopSpeaking) engine.speak(text, language);
+            if (!stopSpeaking) engine.speak(text, language, backend);
             return stopSpeaking ? "朗读已停止" : "朗读完成";
         });
     }
@@ -376,6 +551,7 @@ public final class MainActivity extends Activity {
                 if (translation != null) translation.close();
             } finally {
                 translation = null;
+                loadedTranslator = null;
             }
         }
     }
@@ -425,7 +601,11 @@ public final class MainActivity extends Activity {
         record.setEnabled(!busy || recording);
         speak.setText(speaking ? "停止朗读" : "朗读");
         speak.setEnabled(!busy || speaking);
-        for (View v : new View[]{translate, ocr, install, swap, source, target, input}) v.setEnabled(!busy);
+        for (View v : new View[]{translate, ocr, install, swap, source, target, input,
+                asrChoice, translatorChoice, voiceChoice, ocrChoice, audioEffects}) v.setEnabled(!busy);
+        boolean hasVad = VoiceActivity.installed(new File(getFilesDir(), SpeechEngine.MODELS_PATH));
+        liveCapture.setEnabled(!busy && hasVad);
+        liveTranslate.setEnabled(!busy && hasVad && liveCapture.isChecked());
     }
 
     @Override protected void onStop() {
@@ -465,6 +645,65 @@ public final class MainActivity extends Activity {
         spinner.setSelection(index);
         spinner.setContentDescription(description);
         return spinner;
+    }
+
+    private Spinner modelChoice(LinearLayout parent, String description) {
+        parent.addView(text(description, 14, MUTED, false));
+        Spinner spinner = new Spinner(this);
+        spinner.setContentDescription(description);
+        parent.addView(spinner, new LinearLayout.LayoutParams(-1, dp(44)));
+        return spinner;
+    }
+
+    private CheckBox option(LinearLayout parent, String label) {
+        CheckBox checkbox = new CheckBox(this);
+        checkbox.setText(label);
+        checkbox.setTextColor(INK);
+        checkbox.setOnCheckedChangeListener((view, checked) -> {
+            if (liveCapture != null && liveTranslate != null && view == liveCapture) {
+                if (!checked) liveTranslate.setChecked(false);
+                updateButtons();
+            }
+        });
+        parent.addView(checkbox);
+        return checkbox;
+    }
+
+    private <T extends Enum<T>> void setChoices(Spinner spinner, String key, List<T> choices) {
+        var preferences = getSharedPreferences("linglink-backends", MODE_PRIVATE);
+        String selection = preferences.getString(key, choices.get(0).name());
+        int index = 0;
+        for (int i = 0; i < choices.size(); i++) {
+            if (selection.equals(choices.get(i).name())) index = i;
+        }
+        spinner.setOnItemSelectedListener(null);
+        ArrayAdapter<T> adapter = new ArrayAdapter<T>(this, android.R.layout.simple_spinner_item, choices) {
+            @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
+                return label(super.getView(position, recycled, parent), position);
+            }
+
+            @Override public View getDropDownView(int position, View recycled, android.view.ViewGroup parent) {
+                return label(super.getDropDownView(position, recycled, parent), position);
+            }
+
+            private View label(View view, int position) {
+                if (view instanceof TextView text) {
+                    T value = choices.get(position);
+                    if (value instanceof TranslationEngine.Backend backend) text.setText(backend.label);
+                    if (value instanceof OfflineVoice.Backend backend) text.setText(backend.label);
+                }
+                return view;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setSelection(index);
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                preferences.edit().putString(key, choices.get(position).name()).apply();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
     }
 
     private static String languageName(String code) {

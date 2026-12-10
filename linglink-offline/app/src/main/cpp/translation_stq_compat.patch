@@ -1,0 +1,37 @@
+diff --git a/ggml/src/gguf.cpp b/ggml/src/gguf.cpp
+--- a/ggml/src/gguf.cpp
++++ b/ggml/src/gguf.cpp
+@@ -620,6 +620,23 @@
+         }
+     }
+ 
++    // The verified Tencent Hy-MT Stride16 GGUFs predate the addition of Q2_0.
++    // They store STQ1_0 with tensor type 42 and general.file_type 41. Keep
++    // ordinary Q2_0 files untouched and translate the legacy IDs only in memory.
++    const int64_t name_idx = gguf_find_key(ctx, "general.name");
++    const int64_t arch_idx = gguf_find_key(ctx, "general.architecture");
++    const int64_t ftype_idx = gguf_find_key(ctx, "general.file_type");
++    const bool legacy_hy_mt_stq =
++        name_idx >= 0 && gguf_get_kv_type(ctx, name_idx) == GGUF_TYPE_STRING &&
++        arch_idx >= 0 && gguf_get_kv_type(ctx, arch_idx) == GGUF_TYPE_STRING &&
++        ftype_idx >= 0 && gguf_get_kv_type(ctx, ftype_idx) == GGUF_TYPE_UINT32 &&
++        gguf_get_val_u32(ctx, ftype_idx) == 41 &&
++        strcmp(gguf_get_val_str(ctx, arch_idx), "hunyuan-dense") == 0 &&
++        (strcmp(gguf_get_val_str(ctx, name_idx), "MT1.5 Sherry Stride16") == 0 ||
++         strcmp(gguf_get_val_str(ctx, name_idx), "HyMT2 1.8B 2bit Stride16") == 0);
++    if (legacy_hy_mt_stq) {
++        gguf_set_val_u32(ctx, "general.file_type", 42);
++    }
+     // read the tensor info
+     for (int64_t i = 0; ok && i < n_tensors; ++i) {
+         struct gguf_tensor_info info;
+@@ -700,6 +717,9 @@
+         // tensor type
+         {
+             ok = ok && gr.read(info.t.type);
++            if (ok && legacy_hy_mt_stq && info.t.type == GGML_TYPE_Q2_0) {
++                info.t.type = GGML_TYPE_STQ1_0;
++            }
+ 
+             // check that tensor type is within defined range
+             if (info.t.type < 0 || info.t.type >= GGML_TYPE_COUNT) {

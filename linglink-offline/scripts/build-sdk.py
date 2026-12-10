@@ -197,19 +197,19 @@ def build():
             resources.append(flats)
     for lib in sorted((APP / "src/main/jniLibs/arm64-v8a").glob("*.so")):
         native_assets[f"lib/arm64-v8a/{lib.name}"] = lib
-    if "lib/arm64-v8a/libofflinebean_translation.so" not in native_assets:
+    if "lib/arm64-v8a/liblinglink_offline_translation.so" not in native_assets:
         raise RuntimeError("Build the translation JNI library before assembling the APK")
 
     merger = resolve([("com.android.tools.build", "manifest-merger", "31.13.2")])
     manifest = build_dir / "AndroidManifest.xml"
     main_manifest = build_dir / "main.xml"
     main_tree = ET.parse(APP / "src/main/AndroidManifest.xml")
-    main_tree.getroot().set("package", "com.offlinebean.android")
+    main_tree.getroot().set("package", "com.linglink.offline")
     main_tree.write(main_manifest, encoding="utf-8", xml_declaration=True)
     run(jdk / "java", "-cp", os.pathsep.join(map(str, merger)), "com.android.manifmerger.Merger",
         "--main", main_manifest,
         "--libs", os.pathsep.join(map(str, manifests)),
-        "--out", manifest, "--property", "PACKAGE=com.offlinebean.android",
+        "--out", manifest, "--property", "PACKAGE=com.linglink.offline",
         "--property", "MIN_SDK_VERSION=24", "--property", "TARGET_SDK_VERSION=36")
     tree = ET.parse(manifest)
     tree.getroot().set(ANDROID + "versionCode", "1")
@@ -254,7 +254,7 @@ def build():
         run(jdk / "keytool", "-genkeypair", "-noprompt", "-keystore", key,
             "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey",
             "-dname", "CN=Android Debug,O=Android,C=US", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000")
-    output = ROOT / "dist/offline-bean-arm64.apk"
+    output = ROOT / "dist/linglink-offline-arm64.apk"
     output.parent.mkdir(exist_ok=True)
     run(jdk / "java", "-jar", tools / "lib/apksigner.jar", "sign", "--ks", key,
         "--ks-pass", "pass:android", "--key-pass", "pass:android", "--ks-key-alias", "androiddebugkey",
